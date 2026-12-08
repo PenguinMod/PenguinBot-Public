@@ -1,10 +1,13 @@
-const fs = require("fs/promises");
 const path = require("path");
 
-const Canvas = require('skia-canvas');
 const sharp = require("sharp");
+const Canvas = require("skia-canvas");
+const GIFEncoder = require("gif-encoder-2");
 
-const makePng = require("../../util/make-png.js");
+const { resizeBox } = require("../../util/resize-png.js");
+
+// DISCLOSURE: 11/9/2026, ported with ai from GifModifierCommand to GifSingleCommand
+const GifSingleCommand = require('../../classes/gif-single.js');
 
 // DISCLOSURE: ai like do you Really expect me to make kernel matrices myself man im not that smart
 const motionBlur = (intensity) => {
@@ -35,10 +38,7 @@ const motionBlur = (intensity) => {
     };
 };
 
-const GifModifierCommand = require('../../classes/gif-modifier.js');
-class Command extends GifModifierCommand {
-    // NOTE: Constructor will be called as a new instance of this class is made when "initialize" happens.
-    // New instances are made by the "Editing video" thread to reduce performance impact when running video-modifier commands.
+class Command extends GifSingleCommand {
     constructor() {
         super();
         this.name = "tuff";
@@ -49,44 +49,29 @@ class Command extends GifModifierCommand {
         };
 
         this.commandScript = path.join(__dirname, "./tuff.js");
-        this.requiresImage = true;
         this.supportsGif = true;
-
-        /** @type {Canvas.Canvas} */
-        this.canvas = null;
-        this.vignetteImage = null;
-    }
-    async initialize(_, canvas) {
-        this.canvas = canvas;
-        this.vignetteImage = await Canvas.loadImage('./assets/vignette.png');
     }
 
-    async getGIFWidthHeight(_, __, ___, imageBuffer) {
-        const pngBuffer = await makePng(imageBuffer);
-        const image = await Canvas.loadImage(pngBuffer);
-        const maxSize = 400;
-        
-        // rescale to amxsize
-        let width = image.width;
-        let height = image.height;
-        const scale = Math.min(maxSize / width, maxSize / height);
-        width = Math.round(width * scale);
-        height = Math.round(height * scale);
-        return [width, height];
-    }
+    async execute() {
+        const { input, isGif } = await this.loadImage();
+        const { width, height } = resizeBox(isGif ? input.frames[0] : input, 400 * 400);
 
-    async drawGif(ctx, encoder, image, usingGif, width, height, args) {
+        const canvas = new Canvas.Canvas(width, height);
+        const ctx = canvas.getContext("2d");
+        const vignetteImage = await Canvas.loadImage(path.join(__dirname, "../../../assets/vignette.png"));
+
+        const encoder = new GIFEncoder(width, height);
         encoder.start();
         encoder.setRepeat(0); // 0 means "to repeat"
 
         let lastGifFrame = null;
-        if (usingGif) {
+        if (isGif) {
             // let the gif play out
-            for (let i = 0; i < image.frames.length; i++) {
+            for (let i = 0; i < input.frames.length; i++) {
                 if (i > 191) break; // if the gif is 192+ frames, just dont render more than 192 frames
 
-                const frame = image.frames[i];
-                const frameInfo = image.reader.frameInfo(i);
+                const frame = input.frames[i];
+                const frameInfo = input.reader.frameInfo(i);
                 lastGifFrame = frame;
                 encoder.setDelay(frameInfo.delay * 10);
 
@@ -99,7 +84,7 @@ class Command extends GifModifierCommand {
         }
 
         // draw the last frame so we can use it for the dramatic end
-        const finalFrame = lastGifFrame ? lastGifFrame : image;
+        const finalFrame = lastGifFrame ? lastGifFrame : input;
         ctx.fillStyle = "black";
         ctx.fillRect(0, 0, width, height);
         ctx.drawImage(finalFrame, 0, 0, width, height);
@@ -107,7 +92,7 @@ class Command extends GifModifierCommand {
         // do our dramatic end
         // make motion blur frames for 16 blurs (which we draw in grayscale)
         const blurImages = [];
-        const finalFrameBuffer = await this.canvas.toBuffer("image/png");
+        const finalFrameBuffer = await canvas.toBuffer("image/png");
         for (let i = 32; i > 2; i--) {
             const kernel = motionBlur(i);
             const brightness = 1 + ((i / 32) / 4);
@@ -138,18 +123,17 @@ class Command extends GifModifierCommand {
             const powI = ((revI / 2) ** 3) / 8;
             const flipper = Math.sin(powI * Math.PI / 180);
             ctx.drawImage(image, -powI, (-powI) + flipper * powI, width + (powI * 2), height + (powI * 2));
-            ctx.drawImage(this.vignetteImage, -((width * vignetteBufferPos) - width), -((height * vignetteBufferPos) - height), width * vignetteBufferSize, height * vignetteBufferSize);
+            ctx.drawImage(vignetteImage, -((width * vignetteBufferPos) - width), -((height * vignetteBufferPos) - height), width * vignetteBufferSize, height * vignetteBufferSize);
             encoder.addFrame(ctx);
         }
 
         // second of delay for the last frame
         ctx.drawImage(grayCanvasImage, 0, 0, width, height);
-        ctx.drawImage(this.vignetteImage, -((width * vignetteBufferPos) - width), -((height * vignetteBufferPos) - height), width * vignetteBufferSize, height * vignetteBufferSize);
+        ctx.drawImage(vignetteImage, -((width * vignetteBufferPos) - width), -((height * vignetteBufferPos) - height), width * vignetteBufferSize, height * vignetteBufferSize);
         encoder.setDelay(1000);
         encoder.addFrame(ctx);
 
-        encoder.finish();
-        return encoder.out.getData();
+        return await this.render(encoder);
     }
 }
 

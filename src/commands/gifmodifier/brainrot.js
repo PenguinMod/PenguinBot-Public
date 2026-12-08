@@ -1,5 +1,12 @@
-const GifModifierCommand = require('../../classes/gif-modifier.js');
-const path = require("path");
+const fs = require('fs/promises');
+const path = require('path');
+
+const Canvas = require('skia-canvas');
+const GIFEncoder = require("gif-encoder-2");
+
+const { resizeBox } = require("../../util/resize-png.js");
+
+const GifSingleCommand = require('../../classes/gif-single.js');
 
 // frameSet should align with subwaysurfer_sheet.png
 const frameSet = [
@@ -50,9 +57,7 @@ const frameSet = [
     { x: 4, y: 4, },
 ];
 
-class Command extends GifModifierCommand {
-    // NOTE: Constructor will be called as a new instance of this class is made when "initialize" happens.
-    // New instances are made by the "Editing video" thread to reduce performance impact when running video-modifier commands.
+class Command extends GifSingleCommand {
     constructor() {
         super();
         this.name = "brainrot";
@@ -64,36 +69,32 @@ class Command extends GifModifierCommand {
         };
 
         this.commandScript = path.join(__dirname, "./brainrot.js");
-        this.requiresImage = true;
-
-        this.frameSheetImage = null;
     }
 
-    async initialize(Canvas) {
-        this.frameSheetImage = await Canvas.loadImage('./assets/subwaysurfer_sheet.png');
-    }
-    getGIFWidthHeight() {
-        return [256, 256];
-    }
+    async execute() {
+        const { input } = await this.loadImage();
+        const resizedBox = resizeBox(input, 256 * 256);
+        const frameSheetImage = await Canvas.loadImage('./assets/subwaysurfer_sheet.png');
 
-    async drawGif(ctx, encoder, image, usingGif, width, height, args) {
+        // NOTE: We want to add a 128x128 slice of the surfers clip to the right
+        const fullWidth = resizedBox.width + 128;
+        const canvas = new Canvas.Canvas(fullWidth, resizedBox.height);
+        const ctx = canvas.getContext("2d");
+
+        const encoder = new GIFEncoder(canvas.width, canvas.height);
         encoder.start();
         encoder.setRepeat(0); // 0 means "to repeat"
-        encoder.setDelay(Math.round(1000 / 24)); // 24 FPS?
-        encoder.setTransparent(); // for transparent avatars/images
+        encoder.setDelay(Math.round(1000 / 12)); // 12 FPS?
 
-        ctx.drawImage(image, 0, 0, 128, 256);
-
+        ctx.drawImage(input, 0, 0, resizedBox.width, resizedBox.height);
         for (const frame of frameSet) {
             const xMult = 64; // width of each frame
             const yMult = 128; // height of each frame
-            ctx.drawImage(this.frameSheetImage, frame.x * xMult, frame.y * yMult, xMult, yMult, 128, 0, 128, 256);
+            ctx.drawImage(frameSheetImage, frame.x * xMult, frame.y * yMult, xMult, yMult, resizedBox.width, 0, 128, resizedBox.height);
             encoder.addFrame(ctx);
         }
         
-        encoder.finish();
-
-        return encoder.out.getData();
+        return await this.render(encoder);
     }
 }
 

@@ -1,5 +1,10 @@
-const GifModifierCommand = require('../../classes/gif-modifier.js');
 const path = require("path");
+
+const Canvas = require("skia-canvas");
+const GIFEncoder = require("gif-encoder-2");
+
+// DISCLOSURE: 11/9/2026, ported with ai from GifModifierCommand to GifSingleCommand
+const GifSingleCommand = require('../../classes/gif-single.js');
 
 // frameSet should align with eat_sheet.png
 const frameSet = [
@@ -124,13 +129,11 @@ const drawImageForEat = (ctx, image, x, y, w, h) => {
     ctx.drawImage(image, newX, newY, newW, newH);
 };
 
-class Command extends GifModifierCommand {
-    // NOTE: Constructor will be called as a new instance of this class is made when "initialize" happens.
-    // New instances are made by the "Editing video" thread to reduce performance impact when running video-modifier commands.
+class Command extends GifSingleCommand {
     constructor() {
         super();
         this.name = "eat";
-        this.description = "Makes a GIF of eating your image.";
+        this.description = "Makes a GIF eating your image.";
         this.attributes = {
             unlisted: false,
             permission: 0,
@@ -138,42 +141,31 @@ class Command extends GifModifierCommand {
         };
 
         this.commandScript = path.join(__dirname, "./eat.js");
-        this.requiresImage = true;
         this.supportsGif = true;
-
-        this.frameSheetImage = null;
     }
 
-    async initialize(Canvas) {
-        this.frameSheetImage = await Canvas.loadImage('./assets/eat_sheet.png');
-    }
-    getGIFWidthHeight() {
-        return [480, 270];
-    }
+    async execute() {
+        const { input, isGif } = await this.loadImage();
+        const frameSheetImage = await Canvas.loadImage(path.join(__dirname, "../../../assets/eat_sheet.png"));
 
-    async drawGif(ctx, encoder, image, usingGif, width, height, args) {
+        const canvas = new Canvas.Canvas(480, 270);
+        const ctx = canvas.getContext("2d");
+
+        const encoder = new GIFEncoder(canvas.width, canvas.height);
         encoder.start();
         encoder.setRepeat(0); // 0 means "to repeat"
         encoder.setDelay(30); // 30ms delay in the original
 
-        let gifFrameCount = 0;
-        if (usingGif) {
-            gifFrameCount = image.reader.numFrames();
-        }
+        const gifFrameCount = isGif ? input.reader.numFrames() : 0;
 
         // rendering in 1.5x res because it looks better
         for (let i = 0; i < frameSet.length; i++) {
             const frame = frameSet[i];
             const xMult = 320; // width of each frame
             const yMult = 180; // height of each frame
-            ctx.drawImage(this.frameSheetImage, frame.x * xMult, frame.y * yMult, xMult, yMult, 0, 0, 480, 270);
+            ctx.drawImage(frameSheetImage, frame.x * xMult, frame.y * yMult, xMult, yMult, 0, 0, 480, 270);
 
-            let drawingImage = image;
-            if (usingGif) {
-                const frame = image.frames[i % gifFrameCount];
-                drawingImage = frame;
-            }
-
+            let drawingImage = isGif ? input.frames[i % gifFrameCount] : input;
             if (i === 0) drawImageForEat(ctx, drawingImage, 163, 172, 41, 40);
             if (i === 1) drawImageForEat(ctx, drawingImage, 169, 163, 41, 40);
             if (i === 2) drawImageForEat(ctx, drawingImage, 160, 136, 41, 40);
@@ -230,12 +222,11 @@ class Command extends GifModifierCommand {
 
             if (i === 48) drawImageForEat(ctx, drawingImage, 225, 134, 25, 7);
             if (i === 49) drawImageForEat(ctx, drawingImage, 231, 133, 18, 5);
-            
+
             encoder.addFrame(ctx);
         }
-        
-        encoder.finish();
-        return encoder.out.getData();
+
+        return await this.render(encoder);
     }
 }
 

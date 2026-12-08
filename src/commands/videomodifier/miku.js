@@ -1,5 +1,12 @@
-const VideoModifierCommand = require('../../classes/video-modifier.js');
-const path = require("path");
+const fs = require('fs/promises');
+const path = require('path');
+
+const Canvas = require('skia-canvas');
+
+const ffmpeg = require("../../util/ffmpeg.js");
+const VideoUtil = require("../../util/video-util.js");
+
+const VideoOverlayCommand = require('../../classes/video-overlay.js');
 
 const interpolate = (time, a, b) => {
     // don't restrict range of time as some easing functions are expected to go outside the range
@@ -46,9 +53,7 @@ const back = (x, dir) => {
     }
 };
 
-class Command extends VideoModifierCommand {
-    // NOTE: Constructor will be called as a new instance of this class is made when "initialize" happens.
-    // New instances are made by the "Editing video" thread to reduce performance impact when running video-modifier commands.
+class Command extends VideoOverlayCommand {
     constructor() {
         super();
         this.name = "miku";
@@ -59,75 +64,89 @@ class Command extends VideoModifierCommand {
             lockedToCommands: true,
         };
 
-        this.inputVideo = "../../assets/miku.mp4";
         this.commandScript = path.join(__dirname, "./miku.js");
-        this.requiresImage = true;
-
-        this.speedLinesImage = null;
     }
 
-    async initialize(Canvas) {
-        this.speedLinesImage = await Canvas.loadImage("./assets/speedlines.png");
-    }
-    drawFrame(ctx, image, frameIndex, _, __, videoWidth, videoHeight) {
-        ctx.clearRect(0, 0, videoWidth, videoHeight);
+    /**
+     * Executes within the new thread.
+     * @returns {Promise<{files:[string]}>}
+     */
+    async execute() {
+        // DISCLOSURE: 11/8/2026, ported with ai from VideoModifierCommand to VideoOverlayCommand
+        const video = ffmpeg(path.join(__dirname, "../../../assets/miku.mp4"));
+        const { width: videoWidth, height: videoHeight, frameCount } = await VideoUtil.getVideoProperties(video);
 
-        let x = videoWidth / 2;
-        let y = 0
-        let visible = false;
-        let size = 100;
+        const image = await this.loadImage();
+        const speedLinesImage = await Canvas.loadImage("./assets/speedlines.png");
 
-        // 91 to 109, bounce the image from bottom to top
-        if (frameIndex >= 91) {
-            // y needs to start at vidoe height and back out ease into center
-            const backTween = back((frameIndex - 91) / (109 - 91), "out");
-            y = interpolate(backTween, videoHeight, videoHeight / 2);
-            size = 300;
-            visible = true;
-        }
-        if (frameIndex >= 109) {
-            y = videoHeight / 2
-        }
-        // 113 to 123, zoom out a bit before the beam
-        if (frameIndex >= 113) {
-            const cubicTween = cubic((frameIndex - 113) / (123 - 113), "inout");
-            y = interpolate(cubicTween, videoHeight / 2, videoHeight / 2.05);
-            size = interpolate(cubicTween, 300, 220);
-        }
-        // 123 to 195, big beam zoom in part
-        if (frameIndex >= 123) {
-            y = interpolate((frameIndex - 123) / (196 - 123), videoHeight / 2.05, videoHeight / 2);
-            size = interpolate((frameIndex - 123) / (196 - 123), 220, 320);
-        }
-        if (frameIndex >= 196) {
-            visible = false;
-        }
+        const canvas = new Canvas.Canvas(videoWidth, videoHeight);
+        const ctx = canvas.getContext('2d');
 
-        if (visible) {
-            const aspectRatio = image.width / image.height;
-        
-            let drawWidth, drawHeight;
-            if (aspectRatio > 1) {
-                // image is wider than tall
-                drawWidth = size;
-                drawHeight = size / aspectRatio;
-            } else {
-                // image is taller than wide
-                drawWidth = size * aspectRatio;
-                drawHeight = size;
+        for (let frameIndex = 0; frameIndex < frameCount; frameIndex++) {
+            ctx.clearRect(0, 0, videoWidth, videoHeight);
+
+            let x = videoWidth / 2;
+            let y = 0;
+            let visible = false;
+            let size = 100;
+
+            // 91 to 109, bounce the image from bottom to top
+            if (frameIndex >= 91) {
+                // y needs to start at video height and back out ease into center
+                const backTween = back((frameIndex - 91) / (109 - 91), "out");
+                y = interpolate(backTween, videoHeight, videoHeight / 2);
+                size = 300;
+                visible = true;
             }
-        
-            // we need to center the image
-            ctx.drawImage(image, x - (drawWidth / 2), y - (drawHeight / 2), drawWidth, drawHeight);
+            if (frameIndex >= 109) {
+                y = videoHeight / 2;
+            }
+            // 113 to 123, zoom out a bit before the beam
+            if (frameIndex >= 113) {
+                const cubicTween = cubic((frameIndex - 113) / (123 - 113), "inout");
+                y = interpolate(cubicTween, videoHeight / 2, videoHeight / 2.05);
+                size = interpolate(cubicTween, 300, 220);
+            }
+            // 123 to 195, big beam zoom in part
+            if (frameIndex >= 123) {
+                y = interpolate((frameIndex - 123) / (196 - 123), videoHeight / 2.05, videoHeight / 2);
+                size = interpolate((frameIndex - 123) / (196 - 123), 220, 320);
+            }
+            if (frameIndex >= 196) {
+                visible = false;
+            }
+
+            if (visible) {
+                const aspectRatio = image.width / image.height;
+
+                let drawWidth, drawHeight;
+                if (aspectRatio > 1) {
+                    // image is wider than tall
+                    drawWidth = size;
+                    drawHeight = size / aspectRatio;
+                } else {
+                    // image is taller than wide
+                    drawWidth = size * aspectRatio;
+                    drawHeight = size;
+                }
+
+                // we need to center the image
+                ctx.drawImage(image, x - (drawWidth / 2), y - (drawHeight / 2), drawWidth, drawHeight);
+            }
+
+            // draw speed lines
+            if (frameIndex >= 123 && frameIndex < 196) {
+                const xMult = 500; // width of each frame
+                const yMult = 281; // height of each frame
+                const speedLineX = frameIndex % 5;
+                const speedLineY = frameIndex % 3;
+                ctx.drawImage(speedLinesImage, speedLineX * xMult, speedLineY * yMult, xMult, yMult, 0, 0, videoWidth, videoHeight);
+            }
+
+            await this.pushFrame(canvas);
         }
-        // draw speed lines
-        if (frameIndex >= 123 && frameIndex < 196) {
-            const xMult = 500; // width of each frame
-            const yMult = 281; // height of each frame
-            let x = frameIndex % 5;
-            let y = frameIndex % 3;
-            ctx.drawImage(this.speedLinesImage, x * xMult, y * yMult, xMult, yMult, 0, 0, videoWidth, videoHeight);
-        }
+
+        return await this.render(video);
     }
 }
 

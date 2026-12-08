@@ -1,5 +1,10 @@
-const GifModifierCommand = require('../../classes/gif-modifier.js');
 const path = require("path");
+
+const Canvas = require("skia-canvas");
+const GIFEncoder = require("gif-encoder-2");
+
+// DISCLOSURE: 11/9/2026, ported with ai from GifModifierCommand to GifSingleCommand
+const GifSingleCommand = require('../../classes/gif-single.js');
 
 // frameSet should align with redditgold_sheet.jpg
 const frameSet = [
@@ -167,9 +172,7 @@ const drawImageWithBg = (ctx, image, x, y, w, h) => {
     ctx.drawImage(image, x, y, w, h);
 };
 
-class Command extends GifModifierCommand {
-    // NOTE: Constructor will be called as a new instance of this class is made when "initialize" happens.
-    // New instances are made by the "Editing video" thread to reduce performance impact when running video-modifier commands.
+class Command extends GifSingleCommand {
     constructor() {
         super();
         this.name = "winner";
@@ -181,42 +184,31 @@ class Command extends GifModifierCommand {
         };
 
         this.commandScript = path.join(__dirname, "./winner.js");
-        this.requiresImage = true;
         this.supportsGif = true;
-
-        this.frameSheetImage = null;
     }
 
-    async initialize(Canvas) {
-        this.frameSheetImage = await Canvas.loadImage('./assets/redditgold_sheet.jpg');
-    }
-    getGIFWidthHeight() {
-        return [300, 310];
-    }
+    async execute() {
+        const { input, isGif } = await this.loadImage();
+        const frameSheetImage = await Canvas.loadImage(path.join(__dirname, "../../../assets/redditgold_sheet.jpg"));
 
-    async drawGif(ctx, encoder, image, usingGif, width, height, args) {
+        const canvas = new Canvas.Canvas(300, 310);
+        const ctx = canvas.getContext("2d");
+
+        const encoder = new GIFEncoder(canvas.width, canvas.height);
         encoder.start();
         encoder.setRepeat(0); // 0 means "to repeat"
         encoder.setDelay(Math.round(1000 / 20)); // 20 FPS?
 
-        let gifFrameCount = 0;
-        if (usingGif) {
-            gifFrameCount = image.reader.numFrames();
-        }
+        const gifFrameCount = isGif ? input.reader.numFrames() : 0;
 
         // NOTE: The sheet uses a 150x150 image for each frame, but we actually want to display these in 300x310. Its the original size of the GIF.
         for (let i = 0; i < frameSet.length; i++) {
             const frame = frameSet[i];
             const xMult = 150; // width of each frame
             const yMult = 150; // height of each frame
-            ctx.drawImage(this.frameSheetImage, frame.x * xMult, frame.y * yMult, xMult, yMult, 0, 0, 300, 310);
+            ctx.drawImage(frameSheetImage, frame.x * xMult, frame.y * yMult, xMult, yMult, 0, 0, 300, 310);
 
-            let drawingImage = image;
-            if (usingGif) {
-                const frame = image.frames[i % gifFrameCount];
-                drawingImage = frame;
-            }
-
+            let drawingImage = isGif ? input.frames[i % gifFrameCount] : input;
             // frame 20-30: first one comes in
             if (i === 20) drawImageWithBg(ctx, drawingImage, 43, 50, 61, 28);
             if (i === 21) drawImageWithBg(ctx, drawingImage, 40, 51, 63, 40);
@@ -228,7 +220,7 @@ class Command extends GifModifierCommand {
             if (i === 27) drawImageWithBg(ctx, drawingImage, 36, 78, 64, 68);
             if (i === 28) drawImageWithBg(ctx, drawingImage, 36, 82, 64, 68);
             if (i === 29) drawImageWithBg(ctx, drawingImage, 36, 83, 64, 68);
-            if (i >= 30)  drawImageWithBg(ctx, drawingImage, 36, 84, 64, 68);
+            if (i >= 30) drawImageWithBg(ctx, drawingImage, 36, 84, 64, 68);
 
             // frame 34-52: second one comes in
             if (i === 34) drawImageWithBg(ctx, drawingImage, 120, 49, 58, 21);
@@ -249,7 +241,7 @@ class Command extends GifModifierCommand {
             if (i === 49) drawImageWithBg(ctx, drawingImage, 117, 83, 65, 67);
             if (i === 50) drawImageWithBg(ctx, drawingImage, 117, 84, 65, 68);
             if (i === 51) drawImageWithBg(ctx, drawingImage, 117, 84, 65, 68);
-            if (i >= 52)  drawImageWithBg(ctx, drawingImage, 117, 84, 65, 68);
+            if (i >= 52) drawImageWithBg(ctx, drawingImage, 117, 84, 65, 68);
 
             // frame 50-67: third one comes in
             if (i === 50) drawImageWithBg(ctx, drawingImage, 193, 49, 62, 19);
@@ -269,12 +261,11 @@ class Command extends GifModifierCommand {
             if (i === 64) drawImageWithBg(ctx, drawingImage, 196, 78, 68, 68);
             if (i === 65) drawImageWithBg(ctx, drawingImage, 199, 79, 65, 68);
             if (i === 66) drawImageWithBg(ctx, drawingImage, 198, 82, 65, 67);
-            if (i >= 67)  drawImageWithBg(ctx, drawingImage, 198, 84, 65, 68);
+            if (i >= 67) drawImageWithBg(ctx, drawingImage, 198, 84, 65, 68);
 
             // frame 84: gold starts to pour
-            if (usingGif) {
-                const frame = image.frames[0];
-                drawingImage = frame;
+            if (isGif) {
+                drawingImage = input.frames[0];
             }
             if (i === 84) drawImageWithBg(ctx, drawingImage, 36, 227, 228, 4);
             if (i === 85) drawImageWithBg(ctx, drawingImage, 36, 227, 228, 11);
@@ -289,16 +280,16 @@ class Command extends GifModifierCommand {
             if (i > 90) drawImageWithBg(ctx, drawingImage, tween((i - 90) / sineLength, 36, 0), tween((i - 90) / sineLength, 227, 0), tween((i - 90) / sineLength, 228, 300), tween((i - 90) / sineLength, 37, 310));
 
             // on gifs, we want to play the gif instead of waiting on the final image
-            if (usingGif && i > 90 + sineLength) continue;
+            if (isGif && i > 90 + sineLength) continue;
             encoder.addFrame(ctx);
         }
 
-        if (usingGif) {
-            for (let i = 0; i < image.frames.length; i++) {
+        if (isGif) {
+            for (let i = 0; i < input.frames.length; i++) {
                 if (i > 191) break; // if the gif is 192+ frames, just dont render more than 192 frames
 
-                const frame = image.frames[i];
-                const frameInfo = image.reader.frameInfo(i);
+                const frame = input.frames[i];
+                const frameInfo = input.reader.frameInfo(i);
 
                 encoder.setDelay(frameInfo.delay * 10);
                 drawImageWithBg(ctx, frame, 0, 0, 300, 310);
@@ -306,9 +297,8 @@ class Command extends GifModifierCommand {
                 encoder.addFrame(ctx);
             }
         }
-        
-        encoder.finish();
-        return encoder.out.getData();
+
+        return await this.render(encoder);
     }
 }
 
