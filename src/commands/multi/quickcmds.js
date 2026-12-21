@@ -94,6 +94,15 @@ class MyStuffCommand extends QuickReplyCommand {
         this.message = "There is no way to save in-progress projects to the server in PenguinMod. Unlike Scratch, we don't have the resources to do something like this. We only have a limited amount of storage space and we can't dedicate it to hosting thousands of unfinished projects safely. We also don't want to get in the way of working on your projects if the servers ever go down for a long amount of time.";
     }
 }
+class KyloModCommand extends QuickReplyCommand {
+    constructor() {
+        super();
+        this.name = "kylomod";
+        this.description = "KyloMod Quick Reply";
+        this.message = "KyloMod is a temporary branding event change for PenguinMod, not a permanent change.\n"
+        + "You can learn more about it at <https://www.youtube.com/watch?v=3CN-4dC4F4k>";
+    }
+}
 
 // needs to do new Command() in index.js because typing static every time STINKS!
 module.exports = {
@@ -108,4 +117,5 @@ module.exports = {
     scratchhelp: SHCommand,
     gooch: GoochCommand,
     mystuff: MyStuffCommand,
+    kylomod: KyloModCommand,
 };
